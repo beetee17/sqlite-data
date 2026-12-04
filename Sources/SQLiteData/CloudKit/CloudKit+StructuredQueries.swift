@@ -174,17 +174,24 @@
       self.encryptedValues["\(CKRecord.userModificationTimeKey)_\(key)"] != nil
     }
 
+    func scalarFields(encrypted: Bool) -> any CKRecordKeyValueSetting {
+      if encrypted { return encryptedValues }
+      return self
+    }
+
     @discardableResult
     package func setValue(
       _ newValue: some CKRecordValueProtocol & Equatable,
       forKey key: CKRecord.FieldKey,
-      at userModificationTime: Int64
+      at userModificationTime: Int64,
+      encrypted: Bool = true
     ) -> Bool {
+      let fields = scalarFields(encrypted: encrypted)
       guard
         encryptedValues[at: key] <= userModificationTime,
-        encryptedValues[key] != newValue
+        fields[key] != newValue
       else { return false }
-      encryptedValues[key] = newValue
+      fields[key] = newValue
       encryptedValues[at: key] = userModificationTime
       self.userModificationTime = userModificationTime
       return true
@@ -270,35 +277,40 @@
       return false
     }
 
-    func update<T: PrimaryKeyedTable>(with row: T, userModificationTime: Int64) {
+    func update<T: PrimaryKeyedTable>(
+      with row: T,
+      userModificationTime: Int64,
+      encryptsScalarFields: Bool = true
+    ) {
       for column in T.TableColumns.writableColumns {
         func open<Root, Value>(_ column: some WritableTableColumnExpression<Root, Value>) {
           let keyPath = column.keyPath as! KeyPath<T, Value.QueryOutput>
           let column = column as! any WritableTableColumnExpression<T, Value>
           let value = Value(queryOutput: row[keyPath: keyPath])
+          func set(_ value: some CKRecordValueProtocol & Equatable) {
+            setValue(
+              value, forKey: column.name, at: userModificationTime, encrypted: encryptsScalarFields
+            )
+          }
           switch value.queryBinding {
           case .blob(let value):
             setBytes(value, forKey: column.name, at: userModificationTime)
           case .bool(let value):
-            setValue(value, forKey: column.name, at: userModificationTime)
+            set(value)
           case .double(let value):
-            setValue(value, forKey: column.name, at: userModificationTime)
+            set(value)
           case .date(let value):
-            setValue(value, forKey: column.name, at: userModificationTime)
+            set(value)
           case .int(let value):
-            setValue(value, forKey: column.name, at: userModificationTime)
+            set(value)
           case .null:
             removeValue(forKey: column.name, at: userModificationTime)
           case .text(let value):
-            setValue(value, forKey: column.name, at: userModificationTime)
+            set(value)
           case .uint(let value):
-            setValue(value, forKey: column.name, at: userModificationTime)
+            set(value)
           case .uuid(let value):
-            setValue(
-              value.uuidString.lowercased(),
-              forKey: column.name,
-              at: userModificationTime
-            )
+            set(value.uuidString.lowercased())
           case .invalid(let error):
             reportIssue(error)
           }
@@ -311,10 +323,12 @@
       with other: CKRecord,
       row: T,
       columnNames: inout [String],
-      parentForeignKey: ForeignKey?
+      parentForeignKey: ForeignKey?,
+      encryptsScalarFields: Bool = true
     ) {
       typealias EquatableCKRecordValueProtocol = CKRecordValueProtocol & Equatable
 
+      let otherFields = other.scalarFields(encrypted: encryptsScalarFields)
       self.userModificationTime = other.userModificationTime
       for column in T.TableColumns.writableColumns {
         func open<Root, Value>(_ column: some WritableTableColumnExpression<Root, Value>) {
@@ -323,9 +337,11 @@
           let didSet: Bool
           if let value = other[key] as? CKAsset {
             didSet = setAsset(value, forKey: key, at: other.encryptedValues[at: key])
-          } else if let value = other.encryptedValues[key] as? any EquatableCKRecordValueProtocol {
-            didSet = setValue(value, forKey: key, at: other.encryptedValues[at: key])
-          } else if other.encryptedValues[key] == nil {
+          } else if let value = otherFields[key] as? any EquatableCKRecordValueProtocol {
+            didSet = setValue(
+              value, forKey: key, at: other.encryptedValues[at: key], encrypted: encryptsScalarFields
+            )
+          } else if otherFields[key] == nil {
             didSet = removeValue(forKey: key, at: other.encryptedValues[at: key])
           } else {
             didSet = false
@@ -336,21 +352,21 @@
             case .blob(let value):
               return other.encryptedValues[hash: key] != value.sha256
             case .bool(let value):
-              return other.encryptedValues[key] != value
+              return otherFields[key] != value
             case .double(let value):
-              return other.encryptedValues[key] != value
+              return otherFields[key] != value
             case .date(let value):
-              return other.encryptedValues[key] != value
+              return otherFields[key] != value
             case .int(let value):
-              return other.encryptedValues[key] != value
+              return otherFields[key] != value
             case .null:
-              return other.encryptedValues[key] != nil
+              return otherFields[key] != nil
             case .text(let value):
-              return other.encryptedValues[key] != value
+              return otherFields[key] != value
             case .uint(let value):
-              return other.encryptedValues[key] != value
+              return otherFields[key] != value
             case .uuid(let value):
-              return other.encryptedValues[key] != value.uuidString.lowercased()
+              return otherFields[key] != value.uuidString.lowercased()
             case .invalid(let error):
               reportIssue(error)
               return false

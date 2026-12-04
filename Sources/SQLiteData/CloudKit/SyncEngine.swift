@@ -33,6 +33,7 @@
     package let tablesByOrder: [String: Int]
     let foreignKeysByTableName: [String: [ForeignKey]]
     package let syncEngines = LockIsolated<SyncEngines>(SyncEngines())
+    package let encryptsScalarFields: Bool
     package let defaultZone: CKRecordZone
     package let delegate: (any SyncEngineDelegate)?
     let defaultSyncEngines:
@@ -87,6 +88,10 @@
     ///   - containerIdentifier: The container identifier in CloudKit to synchronize to. If omitted
     ///     the container will be determined from the entitlements of your app.
     ///   - defaultZone: The zone for all records to be stored in.
+    ///   - encryptsScalarFields: Whether synchronized scalar fields use CloudKit's additional
+    ///     field encryption. Defaults to `true`. Choose before creating the CloudKit schema;
+    ///     do not change this setting for existing record types. Assets and sync metadata are
+    ///     unaffected.
     ///   - startImmediately: Determines if the sync engine starts right away or requires an
     ///     explicit call to ``start()``. By default this argument is `true`.
     ///   - delegate: A delegate object that can be notified of events and override default sync
@@ -102,6 +107,7 @@
       privateTables: repeat (each T2).Type,
       containerIdentifier: String? = nil,
       defaultZone: CKRecordZone = CKRecordZone(zoneName: "co.pointfree.SQLiteData.defaultZone"),
+      encryptsScalarFields: Bool = true,
       startImmediately: Bool? = nil,
       delegate: (any SyncEngineDelegate)? = nil,
       logger: Logger = isTesting
@@ -160,7 +166,8 @@
           logger: logger,
           delegate: delegate,
           tables: allTables,
-          privateTables: allPrivateTables
+          privateTables: allPrivateTables,
+          encryptsScalarFields: encryptsScalarFields
         )
         try setUpSyncEngine()
         if startImmediately ?? !isTesting {
@@ -209,7 +216,8 @@
         logger: logger,
         delegate: delegate,
         tables: allTables,
-        privateTables: allPrivateTables
+        privateTables: allPrivateTables,
+        encryptsScalarFields: encryptsScalarFields
       )
       try setUpSyncEngine()
       if startImmediately ?? !isTesting {
@@ -229,12 +237,14 @@
       logger: Logger,
       delegate: (any SyncEngineDelegate)?,
       tables: [any SynchronizableTable],
-      privateTables: [any SynchronizableTable] = []
+      privateTables: [any SynchronizableTable] = [],
+      encryptsScalarFields: Bool = true
     ) throws {
       let allTables = OrderedSet((tables + privateTables).map(HashableSynchronizedTable.init))
         .map(\.type)
       self.tables = allTables
       self.privateTables = privateTables
+      self.encryptsScalarFields = encryptsScalarFields
       self.delegate = delegate
 
       let foreignKeysByTableName = Dictionary(
@@ -1596,7 +1606,8 @@
 
           record.update(
             with: T(queryOutput: row),
-            userModificationTime: metadata.userModificationTime
+            userModificationTime: metadata.userModificationTime,
+            encryptsScalarFields: encryptsScalarFields
           )
           await refreshLastKnownServerRecord(record)
           sentRecord = recordID
@@ -2651,13 +2662,18 @@
               columnNames: &columnNames,
               parentForeignKey: foreignKeysByTableName[T.tableName]?.count == 1
                 ? foreignKeysByTableName[T.tableName]?.first
-                : nil
+                : nil,
+              encryptsScalarFields: encryptsScalarFields
             )
           }
 
           do {
             try $_currentZoneID.withValue(serverRecord.recordID.zoneID) {
-              try #sql(upsert(table, record: serverRecord, columnNames: columnNames)).execute(db)
+              let query = upsert(
+                table, record: serverRecord, columnNames: columnNames,
+                encryptsScalarFields: encryptsScalarFields
+              )
+              try #sql(query).execute(db)
             }
             try UnsyncedRecordID.find(serverRecord.recordID).delete().execute(db)
             try SyncMetadata
@@ -2738,7 +2754,8 @@
               }
               return data?.queryFragment ?? "NULL"
             } else {
-              return record.encryptedValues[columnName]?.queryFragment ?? "NULL"
+              return record.scalarFields(encrypted: encryptsScalarFields)[columnName]?
+                .queryFragment ?? "NULL"
             }
           }
           .joined(separator: ", ")
@@ -2756,10 +2773,9 @@
               return
                 "\(quote: columnName) = \(data?.queryFragment ?? #""excluded".\#(quote: columnName)"#)"
             } else {
-              return """
-                \(quote: columnName) = \
-                \(record.encryptedValues[columnName]?.queryFragment ?? #""excluded".\#(quote: columnName)"#)
-                """
+              let value = record.scalarFields(encrypted: encryptsScalarFields)[columnName]?
+                .queryFragment ?? #""excluded".\#(quote: columnName)"#
+              return "\(quote: columnName) = \(value)"
             }
           }
           .joined(separator: ",")
@@ -3262,7 +3278,8 @@
   private func upsert<T>(
     _: some SynchronizableTable<T>,
     record: CKRecord,
-    columnNames: some Collection<String>
+    columnNames: some Collection<String>,
+    encryptsScalarFields: Bool
   ) -> QueryFragment {
     let setColumnNames = T.TableColumns.writableColumns.map(\.name)
       .filter { record.hasSet(key: $0) }
@@ -3283,7 +3300,8 @@
             return (try? asset.fileURL.map { try dataManager.load($0) })?
               .queryFragment ?? "NULL"
           } else {
-            return record.encryptedValues[columnName]?.queryFragment ?? "NULL"
+            return record.scalarFields(encrypted: encryptsScalarFields)[columnName]?
+              .queryFragment ?? "NULL"
           }
         }
         .joined(separator: ", ")
