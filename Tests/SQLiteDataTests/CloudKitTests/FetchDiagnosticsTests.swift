@@ -3,9 +3,9 @@
   import SQLiteData
   import Testing
 
-  @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
   struct FetchDiagnosticsTests {
     @Test func countsOnlyTypesAndMarksAnEmptyBatchUnknown() {
+      guard #available(iOS 17, macOS 14, tvOS 17, watchOS 10, *) else { return }
       let selected = CKRecordZone.ID(zoneName: "selected")
       let other = CKRecordZone.ID(zoneName: "other")
       typealias Stage = SyncEngine.FetchDiagnostic.Stage
