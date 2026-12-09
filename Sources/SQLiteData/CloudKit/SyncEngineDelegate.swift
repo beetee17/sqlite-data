@@ -238,4 +238,90 @@
     ) {
     }
   }
+
+  /// Opts into summaries of fetch events delivered by the native CloudKit sync engine.
+  /// This does not change fetch options, scheduling, or storage behavior.
+  @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+  public protocol SyncEngineFetchDiagnosticsDelegate: SyncEngineDelegate {
+    /// Called before the library handles the native event. Keep this observer lightweight.
+    func syncEngine(_ engine: SyncEngine, observedFetch event: SyncEngine.FetchDiagnostic)
+  }
+
+  @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+  extension SyncEngine {
+    /// A native fetch callback summary, without account, record, or zone identifiers.
+    /// A missing event is not evidence that CloudKit did not make a request.
+    public struct FetchDiagnostic: Equatable, Sendable {
+      public let scope: CKDatabase.Scope
+      public let stage: Stage
+
+      public enum Stage: Equatable, Sendable {
+        case willFetch(reason: CKSyncEngine.SyncReason?)
+        case databaseChanges(
+          modifiedZones: Int, deletedZones: Int, defaultZoneModified: Bool, defaultZoneDeleted: Bool
+        )
+        case willFetchZone(isDefaultZone: Bool)
+        /// A delivered batch, not an importer acknowledgement. Zone match is nil for an empty batch.
+        case recordBatch(
+          modificationsByType: [String: Int], deletionsByType: [String: Int],
+          containsDefaultZone: Bool?
+        )
+        case didFetchZone(isDefaultZone: Bool, errorCode: CKError.Code?)
+        case didFetch(reason: CKSyncEngine.SyncReason?)
+
+        package static func summarizeBatch(
+          modifications: [(type: String, zone: CKRecordZone.ID)],
+          deletions: [(type: String, zone: CKRecordZone.ID)],
+          defaultZone: CKRecordZone.ID
+        ) -> Self {
+          func counts(_ records: [(type: String, zone: CKRecordZone.ID)]) -> [String: Int] {
+            records.reduce(into: [:]) { $0[$1.type, default: 0] += 1 }
+          }
+          return .recordBatch(
+            modificationsByType: counts(modifications), deletionsByType: counts(deletions),
+            containsDefaultZone: modifications.isEmpty && deletions.isEmpty
+              ? nil
+              : modifications.contains { $0.zone == defaultZone }
+                || deletions.contains { $0.zone == defaultZone }
+          )
+        }
+      }
+
+      init?(_ event: CKSyncEngine.Event, scope: CKDatabase.Scope, defaultZone: CKRecordZone.ID) {
+        self.scope = scope
+        switch event {
+        case .willFetchChanges(let event):
+          if #available(iOS 17.2, macOS 14.2, tvOS 17.2, watchOS 10.2, *) {
+            stage = .willFetch(reason: event.context.reason)
+          } else {
+            stage = .willFetch(reason: nil)
+          }
+        case .fetchedDatabaseChanges(let event):
+          stage = .databaseChanges(
+            modifiedZones: event.modifications.count, deletedZones: event.deletions.count,
+            defaultZoneModified: event.modifications.contains { $0.zoneID == defaultZone },
+            defaultZoneDeleted: event.deletions.contains { $0.zoneID == defaultZone }
+          )
+        case .willFetchRecordZoneChanges(let event):
+          stage = .willFetchZone(isDefaultZone: event.zoneID == defaultZone)
+        case .fetchedRecordZoneChanges(let event):
+          stage = .summarizeBatch(
+            modifications: event.modifications.map { ($0.record.recordType, $0.record.recordID.zoneID) },
+            deletions: event.deletions.map { ($0.recordType, $0.recordID.zoneID) },
+            defaultZone: defaultZone
+          )
+        case .didFetchRecordZoneChanges(let event):
+          stage = .didFetchZone(isDefaultZone: event.zoneID == defaultZone, errorCode: event.error?.code)
+        case .didFetchChanges(let event):
+          if #available(iOS 17.2, macOS 14.2, tvOS 17.2, watchOS 10.2, *) {
+            stage = .didFetch(reason: event.context.reason)
+          } else {
+            stage = .didFetch(reason: nil)
+          }
+        default:
+          return nil
+        }
+      }
+    }
+  }
 #endif

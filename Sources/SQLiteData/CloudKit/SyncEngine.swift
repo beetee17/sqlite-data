@@ -1286,6 +1286,13 @@
     }
 
     public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+      if let diagnostics = delegate as? any SyncEngineFetchDiagnosticsDelegate,
+        let observation = FetchDiagnostic(
+          event, scope: syncEngine.database.databaseScope, defaultZone: defaultZone.zoneID
+        )
+      {
+        diagnostics.syncEngine(self, observedFetch: observation)
+      }
       guard let event = Event(event)
       else {
         reportIssue("Unrecognized event received: \(event)")
